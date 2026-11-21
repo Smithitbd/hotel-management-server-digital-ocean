@@ -53,9 +53,7 @@ const transporter = nodemailer.createTransport({
 const app = express();
 const port = process.env.PORT || 3000;
 
-app.use(cors({
-  origin:["https://smithit.obokash.site","http://localhost:5173"],credentials:true,
-}));
+app.use(cors());
 app.use(express.json());
 app.use(fileUpload());
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
@@ -115,61 +113,95 @@ async function run() {
     // =========================================================
     // FORGOT PASSWORD (custom email with frontend reset link)
     // =========================================================
-  app.post("/forgot-password", async (req, res) => {
-  try {
-    const { email } = req.body;
-    if (!email) {
-      return res.status(400).send({ message: "Email is required" });
-    }
+    app.post("/forgot-password", async (req, res) => {
+      try {
+        const { email } = req.body;
 
-    // Always return the same message (security)
-    const genericMsg = {
-      message: "If this email exists, a password reset link has been sent.",
-    };
+        if (!email) {
+          return res.status(400).send({ message: "Email is required" });
+        }
 
-    // Check user exists (optional – you can even skip this for speed)
-    try {
-      await auth.getUserByEmail(email);
-    } catch {
-      return res.status(200).send(genericMsg);
-    }
+        // Check if user exists in Firebase
+        try {
+          await auth.getUserByEmail(email);
+        } catch (error) {
+          // Don't reveal whether the email exists
+          return res.status(200).send({
+            message:
+              "If this email exists, a password reset link has been sent.",
+          });
+        }
 
-    // Generate link
-    const actionCodeSettings = {
-      url: "https://smithit.obokash.site/reset-password",
-      handleCodeInApp: true,
-    };
-    const resetLink = await auth.generatePasswordResetLink(email, actionCodeSettings);
-    const oobCode = new URL(resetLink).searchParams.get("oobCode");
-    if (!oobCode) {
-      return res.status(500).send({ message: "Failed to generate reset code" });
-    }
+        // Generate Firebase password reset link
+        const actionCodeSettings = {
+          url: "http://localhost:5173/reset-password",
+          handleCodeInApp: true,
+        };
 
-    const frontendResetLink = `https://smithit.obokash.site/reset-password?oobCode=${oobCode}`;
+        const resetLink = await auth.generatePasswordResetLink(
+          email,
+          actionCodeSettings,
+        );
 
-    // Respond immediately
-    res.status(200).send(genericMsg);
+        console.log("Full Firebase Reset Link:", resetLink);
 
-    // Send email in background (don’t await)
-    transporter.sendMail({
-      from: `"Obokash Hotel Management Software" <${process.env.EMAIL_USER}>`,
-      to: email,
-      subject: "Reset Your Password",
-      html: `... your existing HTML with ${frontendResetLink} ...`,
-    }).catch(err => {
-      console.error("Background email failed:", err);
+        // Extract oobCode from the Firebase link
+        const url = new URL(resetLink);
+        const oobCode = url.searchParams.get("oobCode");
+
+        console.log("Extracted oobCode:", oobCode);
+
+        if (!oobCode) {
+          return res
+            .status(500)
+            .send({ message: "Failed to generate reset code" });
+        }
+
+        // Custom frontend link
+        const frontendResetLink = `http://localhost:5173/reset-password?oobCode=${oobCode}`;
+
+        console.log("Frontend Link:", frontendResetLink);
+
+        // Send email
+        const mailOptions = {
+          from: `"Obokash Hotel Management Software" <${process.env.EMAIL_USER}>`,
+          to: email,
+          subject: "Reset Your Password",
+          html: `
+            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+              <h2>Password Reset Request</h2>
+              <p>Hello,</p>
+              <p>We received a request to reset the password for your account.</p>
+              <p>Click the button below to reset your password:</p>
+              <a href="${frontendResetLink}" 
+                style="display: inline-block; padding: 12px 24px; background-color: #0d9488; 
+                        color: white; text-decoration: none; border-radius: 6px; margin: 16px 0;">
+                Reset Password
+              </a>
+              <p>Or copy and paste this link into your browser:</p>
+              <p style="word-break: break-all; color: #0d9488;">${frontendResetLink}</p>
+              <p>This link will expire in 1 hour.</p>
+              <p>If you didn't request this, you can safely ignore this email.</p>
+              <br/>
+              <p style="color: #666; font-size: 13px;">— Obokash Hotel Management Software</p>
+            </div>
+          `,
+        };
+
+        await transporter.sendMail(mailOptions);
+
+        res.status(200).send({
+          message: "If this email exists, a password reset link has been sent.",
+        });
+      } catch (error) {
+        console.error("Forgot password error:", error);
+        res
+          .status(500)
+          .send({ message: "Failed to process password reset request" });
+      }
     });
 
-  } catch (error) {
-    console.error("Firebase Auth Error Detail:", JSON.stringify(error, null, 2));
-    // still return generic message so we never leak info
-    res.status(200).send({
-      message: "If this email exists, a password reset link has been sent.",
-    });
-  }
-});
-
-
+    // jwt token
 
     const verifyToken = (req, res, next) => {
       const authHeader = req.headers.authorization;
@@ -401,6 +433,8 @@ async function run() {
       },
     );
 
+    // get customers per month
+
     app.get(
       "/dashboard/customers-per-month",
       verifyToken,
@@ -450,6 +484,8 @@ async function run() {
         });
       },
     );
+
+    // get revenue by service
 
     app.get(
       "/dashboard/revenue-by-service",
@@ -558,6 +594,8 @@ async function run() {
       },
     );
 
+    // get active employees
+
     app.get(
       "/employees/active",
       verifyToken,
@@ -574,6 +612,8 @@ async function run() {
         res.send(employees);
       },
     );
+
+    // inactive employees
 
     app.get(
       "/employees/inactive",
@@ -592,6 +632,8 @@ async function run() {
       },
     );
 
+    // get employees by id
+
     app.get(
       "/employees/:id",
       verifyToken,
@@ -607,6 +649,8 @@ async function run() {
         res.send(employee);
       },
     );
+
+    // update employee using id
 
     app.patch(
       "/employees/:id",
@@ -637,12 +681,16 @@ async function run() {
       res.status(201).send(result);
     });
 
+    // get all rooms
+
     app.get("/rooms", verifyToken, verifyHotelUser, async (req, res) => {
       const hotelEmail = req.query.hotelEmail || req.hotelEmail;
       if (!assertSameHotel(req, res, hotelEmail)) return;
       const rooms = await roomCollection.find({ hotelEmail }).toArray();
       res.send(rooms);
     });
+
+    // get rooms using maintenance
 
     app.get(
       "/rooms/maintenance",
@@ -662,6 +710,8 @@ async function run() {
       },
     );
 
+    // get rooms from maintenance using id
+
     app.get(
       "/rooms/maintenance/:id",
       verifyToken,
@@ -678,6 +728,8 @@ async function run() {
         res.send(room);
       },
     );
+
+    // get available rooms
 
     app.get(
       "/rooms/available",
@@ -711,7 +763,9 @@ async function run() {
 
         const blocked = [
           ...new Set([
-            ...checkIns.map((c) => String(c.roomNumber)),
+            ...checkIns.flatMap((c) =>
+              c.roomNumbers?.length ? c.roomNumbers : [String(c.roomNumber)],
+            ),
             ...reservations.map((r) => String(r.room?.roomNo || r.roomNo)),
           ]),
         ];
@@ -752,6 +806,8 @@ async function run() {
       },
     );
 
+    // get rooms using id
+
     app.get("/rooms/:id", verifyToken, verifyHotelUser, async (req, res) => {
       const { id } = req.params;
       if (!ObjectId.isValid(id)) {
@@ -760,6 +816,8 @@ async function run() {
       const result = await roomCollection.findOne({ _id: new ObjectId(id) });
       res.send(result);
     });
+
+    // update room using id
 
     app.patch("/rooms/:id", verifyToken, verifyHotelUser, async (req, res) => {
       const { id } = req.params;
@@ -773,6 +831,8 @@ async function run() {
       );
       res.send(result);
     });
+
+    // delete room using id
 
     app.delete(
       "/room-delete/:id",
@@ -803,6 +863,8 @@ async function run() {
       },
     );
 
+    // get maintenance history using id
+
     app.get(
       "/maintenance-history/:id",
       verifyToken,
@@ -820,6 +882,8 @@ async function run() {
         res.send(result);
       },
     );
+
+    // edit maintenance history
 
     app.patch(
       "/edit-maintenance-history/:id",
@@ -856,6 +920,8 @@ async function run() {
       },
     );
 
+    // change maintenance history
+
     app.patch(
       "/change-maintenance-history/:id",
       verifyToken,
@@ -879,6 +945,8 @@ async function run() {
         });
       },
     );
+
+    // delete maintenance history using id
 
     app.delete(
       "/maintenance-history/:id",
@@ -948,6 +1016,8 @@ async function run() {
       },
     );
 
+    // get room variants
+
     app.get(
       "/room-variants",
       verifyToken,
@@ -961,6 +1031,8 @@ async function run() {
         res.send(result);
       },
     );
+
+    // get room variant using id
 
     app.get(
       "/room-variants/:id",
@@ -980,6 +1052,8 @@ async function run() {
         res.send(result);
       },
     );
+
+    // update room variants using id
 
     app.patch(
       "/room-variants/:id",
@@ -1060,6 +1134,8 @@ async function run() {
       },
     );
 
+    // delete room variant using id
+
     app.delete(
       "/room-variants/:id",
       verifyToken,
@@ -1088,6 +1164,8 @@ async function run() {
         res.send(result);
       },
     );
+
+    // get room varint using variant id
 
     app.get(
       "/rooms/variant/:variantId",
@@ -1139,10 +1217,50 @@ async function run() {
         const hotelEmail = req.body.hotelEmail || req.hotelEmail;
         if (!assertSameHotel(req, res, hotelEmail)) return;
 
-        const roomNumber = String(req.body.roomNumber);
+        let rooms = [];
+        if (typeof req.body.rooms === "string") {
+          try {
+            rooms = JSON.parse(req.body.rooms);
+          } catch (e) {
+            return res.status(400).json({ message: "Invalid rooms payload" });
+          }
+        }
+        if (!Array.isArray(rooms) || rooms.length === 0) {
+          rooms = [
+            {
+              roomNo: req.body.roomNumber,
+              pricePerNight: req.body.pricePerNight,
+            },
+          ];
+        }
+
+        rooms = rooms
+          .map((r) => ({
+            roomNo: String(r.roomNo || "").trim(),
+            pricePerNight: Number(r.pricePerNight) || 0,
+          }))
+          .filter((r) => r.roomNo);
+
+        if (rooms.length === 0) {
+          return res
+            .status(400)
+            .json({ message: "At least one room is required" });
+        }
+
+        if (new Set(rooms.map((r) => r.roomNo)).size !== rooms.length) {
+          return res
+            .status(409)
+            .json({ message: "Duplicate rooms are not allowed" });
+        }
+
+        const roomNumber = rooms[0].roomNo; // backwards compatibility
+        const roomNumbers = rooms.map((r) => r.roomNo);
+        const pricePerNight = rooms.reduce(
+          (sum, r) => sum + r.pricePerNight,
+          0,
+        );
         const checkInDate = req.body.checkInDate;
         const checkOutDate = req.body.checkOutDate;
-        const pricePerNight = Number(req.body.pricePerNight) || 0;
         const numberOfNights = Number(req.body.numberOfNights) || 0;
         const discountType = req.body.discountType || "amount";
         const discountValue = Number(req.body.discountValue) || 0;
@@ -1166,39 +1284,59 @@ async function run() {
         const totalAmount = Math.max(subtotal - discountAmount, 0);
         const dueAmount = Math.max(totalAmount - advancePayment, 0);
 
-        const reservationQuery = {
-          hotelEmail,
-          status: "Reserved",
-          "room.roomNo": roomNumber,
-          arrivingDate: { $lte: checkOutDate },
-          departureDate: { $gte: checkInDate },
-        };
-
-        if (reservationId && ObjectId.isValid(reservationId)) {
-          reservationQuery._id = { $ne: new ObjectId(reservationId) };
-        }
-
-        const reservationConflict =
-          await reservationCollection.findOne(reservationQuery);
-
-        if (reservationConflict) {
-          return res.status(409).send({
-            message: `Room ${roomNumber} is already reserved for the selected dates`,
+        for (const room of rooms) {
+          const roomDoc = await roomCollection.findOne({
+            roomNo: room.roomNo,
+            hotelEmail,
           });
-        }
+          if (!roomDoc) {
+            return res
+              .status(404)
+              .send({ message: `Room ${room.roomNo} not found` });
+          }
+          if (["Maintenance", "In Progress"].includes(roomDoc.roomStatus)) {
+            return res.status(409).send({
+              message: `Room ${room.roomNo} is under maintenance`,
+            });
+          }
 
-        const checkInConflict = await checkInCollection.findOne({
-          hotelEmail,
-          roomNumber: roomNumber,
-          status: { $ne: "Checked Out" },
-          checkInDate: { $lte: checkOutDate },
-          checkOutDate: { $gte: checkInDate },
-        });
+          const reservationQuery = {
+            hotelEmail,
+            status: "Reserved",
+            $or: [
+              { "room.roomNo": room.roomNo },
+              { "rooms.roomNo": room.roomNo },
+            ],
+            arrivingDate: { $lte: checkOutDate },
+            departureDate: { $gte: checkInDate },
+          };
 
-        if (checkInConflict) {
-          return res.status(409).send({
-            message: `Room ${roomNumber} is already occupied for the selected dates`,
-          });
+          if (reservationId && ObjectId.isValid(reservationId)) {
+            reservationQuery._id = { $ne: new ObjectId(reservationId) };
+          }
+
+          if (await reservationCollection.findOne(reservationQuery)) {
+            return res.status(409).send({
+              message: `Room ${room.roomNo} is already reserved for the selected dates`,
+            });
+          }
+
+          if (
+            await checkInCollection.findOne({
+              hotelEmail,
+              $or: [
+                { roomNumber: room.roomNo },
+                { roomNumbers: room.roomNo },
+              ],
+              status: { $ne: "Checked Out" },
+              checkInDate: { $lte: checkOutDate },
+              checkOutDate: { $gte: checkInDate },
+            })
+          ) {
+            return res.status(409).send({
+              message: `Room ${room.roomNo} is already occupied for the selected dates`,
+            });
+          }
         }
 
         const uploadDir = path.join(__dirname, "uploads", "check-in");
@@ -1232,6 +1370,8 @@ async function run() {
           roomVariantId: req.body.roomVariantId,
           roomVariantName: req.body.roomVariantName,
           roomNumber: roomNumber,
+          rooms,
+          roomNumbers,
           pricePerNight,
           checkInDate,
           checkInTime: req.body.checkInTime,
@@ -1260,10 +1400,12 @@ async function run() {
 
         const result = await checkInCollection.insertOne(checkInData);
 
-        await roomCollection.updateOne(
-          { roomNo: roomNumber, hotelEmail },
-          { $set: { roomStatus: "Occupied" } },
-        );
+        for (const room of rooms) {
+          await roomCollection.updateOne(
+            { roomNo: room.roomNo, hotelEmail },
+            { $set: { roomStatus: "Occupied" } },
+          );
+        }
 
         if (reservationId && ObjectId.isValid(reservationId)) {
           await reservationCollection.updateOne(
@@ -1285,12 +1427,16 @@ async function run() {
       }
     });
 
+    // get check ins
+
     app.get("/check-in", verifyToken, verifyHotelUser, async (req, res) => {
       const hotelEmail = req.query.hotelEmail || req.hotelEmail;
       if (!assertSameHotel(req, res, hotelEmail)) return;
       const result = await checkInCollection.find({ hotelEmail }).toArray();
       res.send(result);
     });
+
+    // all check in dues
 
     app.get(
       "/check-in/all-dues",
@@ -1323,6 +1469,8 @@ async function run() {
           return {
             _id: checkIn._id,
             roomNumber: checkIn.roomNumber,
+            rooms: checkIn.rooms,
+            roomNumbers: checkIn.roomNumbers,
             guestName: checkIn.guestName,
             contactNumber: checkIn.contactNumber,
             checkInDate: checkIn.checkInDate,
@@ -1339,6 +1487,8 @@ async function run() {
       },
     );
 
+    // all check in id
+
     app.get("/check-in/:id", verifyToken, verifyHotelUser, async (req, res) => {
       const { id } = req.params;
       if (!ObjectId.isValid(id)) {
@@ -1347,6 +1497,8 @@ async function run() {
       const result = await checkInCollection.findOne({ _id: new ObjectId(id) });
       res.send(result);
     });
+
+    // update check in info using id
 
     app.patch(
       "/check-in/:id",
@@ -1364,6 +1516,8 @@ async function run() {
         res.send(result);
       },
     );
+
+    // posting banned guests
 
     app.post(
       "/banned-guests",
@@ -1397,6 +1551,8 @@ async function run() {
       },
     );
 
+    // delete banned guest using check in id
+
     app.delete(
       "/banned-guests/:checkinId",
       verifyToken,
@@ -1414,6 +1570,8 @@ async function run() {
       },
     );
 
+    // get banned guests
+
     app.get(
       "/banned-guests",
       verifyToken,
@@ -1427,6 +1585,8 @@ async function run() {
         res.send(result);
       },
     );
+
+    // check banned guest using nid number
 
     app.get(
       "/banned-guests/check/:nidNumber",
@@ -1451,12 +1611,16 @@ async function run() {
       res.status(201).send(result);
     });
 
+    // get all food menus
+
     app.get("/food-menu", verifyToken, verifyHotelUser, async (req, res) => {
       const hotelEmail = req.query.hotelEmail || req.hotelEmail;
       if (!assertSameHotel(req, res, hotelEmail)) return;
       const result = await foodMenuCollection.find({ hotelEmail }).toArray();
       res.send(result);
     });
+
+    // delete food menu using id
 
     app.delete(
       "/food-menu/:id",
@@ -1473,6 +1637,8 @@ async function run() {
         res.send(result);
       },
     );
+
+    // update food menu using id
 
     app.patch(
       "/food-menu/:id",
@@ -1492,6 +1658,8 @@ async function run() {
       },
     );
 
+    // posting room service
+
     app.post(
       "/room-service",
       verifyToken,
@@ -1504,6 +1672,8 @@ async function run() {
         res.status(201).send(result);
       },
     );
+
+    // get all room services info
 
     app.get("/room-service", verifyToken, verifyHotelUser, async (req, res) => {
       const { active } = req.query;
@@ -1519,6 +1689,8 @@ async function run() {
         .toArray();
       res.send(result);
     });
+
+    //posting transport service
 
     app.post(
       "/transport-service",
@@ -1564,6 +1736,8 @@ async function run() {
       },
     );
 
+    // get all transport service
+
     app.get(
       "/transport-service",
       verifyToken,
@@ -1578,6 +1752,8 @@ async function run() {
         res.send(result);
       },
     );
+
+    // posting laundry service
 
     app.post(
       "/laundry-service",
@@ -1627,6 +1803,8 @@ async function run() {
       },
     );
 
+    // getting all laundry services
+
     app.get(
       "/laundry-service",
       verifyToken,
@@ -1661,12 +1839,16 @@ async function run() {
       res.status(201).send(result);
     });
 
+    // get all users
+
     app.get("/users", verifyToken, verifyHotelUser, async (req, res) => {
       const hotelEmail = req.query.hotelEmail || req.hotelEmail;
       if (!assertSameHotel(req, res, hotelEmail)) return;
       const result = await usersCollection.findOne({ hotelEmail });
       res.send(result || {});
     });
+
+    // patch all users
 
     app.patch(
       "/users-status-change",
@@ -1689,6 +1871,8 @@ async function run() {
         res.send(result);
       },
     );
+
+    // delete user using id
 
     app.delete("/users/:id", verifyToken, verifyAdmin, async (req, res) => {
       try {
@@ -1731,6 +1915,8 @@ async function run() {
       }
     });
 
+    // update user using id
+
     app.patch("/users/:id", verifyToken, verifyHotelUser, async (req, res) => {
       const { id } = req.params;
       if (!ObjectId.isValid(id)) {
@@ -1757,6 +1943,8 @@ async function run() {
 
       res.send(result);
     });
+
+    // posting restaurant orders
 
     app.post(
       "/restaurant-orders",
@@ -1829,6 +2017,8 @@ async function run() {
       },
     );
 
+    // get all restaurant orders
+
     app.get(
       "/restaurant-orders",
       verifyToken,
@@ -1843,6 +2033,8 @@ async function run() {
         res.send(result);
       },
     );
+
+    // get all restaurant order using id
 
     app.get(
       "/restaurant-orders/:id",
@@ -1905,6 +2097,8 @@ async function run() {
       },
     );
 
+    // get all reservations
+
     app.get("/reservations", verifyToken, verifyHotelUser, async (req, res) => {
       const hotelEmail = req.query.hotelEmail || req.hotelEmail;
       if (!assertSameHotel(req, res, hotelEmail)) return;
@@ -1914,6 +2108,8 @@ async function run() {
         .toArray();
       res.send(result);
     });
+
+    // update reservation using id
 
     app.patch(
       "/reservations/:id",
@@ -1931,6 +2127,8 @@ async function run() {
         res.send(result);
       },
     );
+
+    // delete reservation using id
 
     app.delete(
       "/reservations/:id",
@@ -1984,6 +2182,8 @@ async function run() {
       },
     );
 
+    // get all salary structures
+
     app.get(
       "/salary-structures",
       verifyToken,
@@ -2000,6 +2200,8 @@ async function run() {
         }
       },
     );
+
+    // get employee salary structure using id
 
     app.get(
       "/salary-structures/employee/:employeeId",
@@ -2020,6 +2222,8 @@ async function run() {
       },
     );
 
+    // get salary structure using id
+
     app.get(
       "/salary-structures/:id",
       verifyToken,
@@ -2038,6 +2242,8 @@ async function run() {
         }
       },
     );
+
+    // update salary structure using id
 
     app.patch(
       "/salary-structures/:id",
@@ -2062,6 +2268,8 @@ async function run() {
       },
     );
 
+    // delete salary structures using id
+
     app.delete(
       "/salary-structures/:id",
       verifyToken,
@@ -2083,6 +2291,8 @@ async function run() {
       },
     );
 
+    // posting all payrolls
+
     app.post("/payrolls", verifyToken, verifyOwnerOrAdmin, async (req, res) => {
       try {
         const result = await payrollCollection.insertOne({
@@ -2094,6 +2304,8 @@ async function run() {
         res.status(500).send({ message: "Failed to generate payroll" });
       }
     });
+
+    // get all payrolls
 
     app.get("/payrolls", verifyToken, verifyOwnerOrAdmin, async (req, res) => {
       const hotelEmail = req.query.hotelEmail || req.hotelEmail;
@@ -2158,6 +2370,8 @@ async function run() {
       }
     });
 
+    // get all hotels
+
     app.get("/hotels", verifyToken, verifyAdmin, async (req, res) => {
       try {
         const result = await hotelCollection
@@ -2169,6 +2383,8 @@ async function run() {
         res.status(500).send({ message: "Failed to get hotels" });
       }
     });
+
+    // get hotels by email
 
     app.get(
       "/hotels/by-email",
@@ -2201,6 +2417,8 @@ async function run() {
       },
     );
 
+    // update hotels by id
+
     app.patch(
       "/hotels/:id",
       verifyToken,
@@ -2229,6 +2447,8 @@ async function run() {
         }
       },
     );
+
+    // delete hotels by id
 
     app.delete("/hotels/:id", verifyToken, verifyAdmin, async (req, res) => {
       try {
@@ -2269,6 +2489,8 @@ async function run() {
         res.status(500).send({ message: "Failed to delete hotel" });
       }
     });
+
+    // update hotel logo using id
 
     app.patch(
       "/hotels/:id/logo",
@@ -2350,6 +2572,8 @@ async function run() {
       },
     );
 
+    // get room sales
+
     app.get(
       "/room-sales",
       verifyToken,
@@ -2371,7 +2595,11 @@ async function run() {
           },
         };
         if (roomNumber) {
-          query.roomNumber = roomNumber;
+          query.$or = [
+            { roomNumber },
+            { roomNumbers: roomNumber },
+            { "rooms.roomNo": roomNumber },
+          ];
         }
         const result = await checkOutCollection
           .find(query)
@@ -2380,6 +2608,8 @@ async function run() {
         res.send(result);
       },
     );
+
+    // get all restaurant sales
 
     app.get(
       "/restaurant-sales",
@@ -2410,6 +2640,8 @@ async function run() {
       },
     );
 
+    // get all laundry sales
+
     app.get(
       "/laundry-sales",
       verifyToken,
@@ -2437,6 +2669,8 @@ async function run() {
         res.send(result);
       },
     );
+
+    // get all salary report
 
     app.get(
       "/salary-report",
@@ -2516,6 +2750,8 @@ async function run() {
       },
     );
 
+    // get all expense categories
+
     app.get(
       "/expense-categories",
       verifyToken,
@@ -2531,6 +2767,8 @@ async function run() {
       },
     );
 
+    // posting expense catogory
+
     app.post(
       "/expense-entries",
       verifyToken,
@@ -2545,6 +2783,8 @@ async function run() {
         res.send(result);
       },
     );
+
+    // get expense overview
 
     app.get(
       "/expense-overview",
@@ -2625,6 +2865,8 @@ async function run() {
             personImage: checkIn.personImage,
             nidImage: checkIn.nidImage,
             roomNumber: checkIn.roomNumber,
+            rooms: checkIn.rooms || [],
+            roomNumbers: checkIn.roomNumbers || [checkIn.roomNumber],
             roomVariantId: checkIn.roomVariantId,
             roomVariantName: checkIn.roomVariantName,
             pricePerNight: checkIn.pricePerNight,
@@ -2706,7 +2948,9 @@ async function run() {
           }
 
           await checkInCollection.deleteOne({ _id: new ObjectId(id) });
-          await updateRoomStatus(checkIn.roomNumber);
+          for (const roomNo of checkIn.roomNumbers || [checkIn.roomNumber]) {
+            await updateRoomStatus(roomNo);
+          }
 
           res.send({
             success: true,
@@ -2722,6 +2966,7 @@ async function run() {
         }
       },
     );
+    // get checkout
 
     app.get("/check-out", verifyToken, verifyHotelUser, async (req, res) => {
       const hotelEmail = req.query.hotelEmail || req.hotelEmail;
@@ -2732,6 +2977,8 @@ async function run() {
         .toArray();
       res.send(result);
     });
+
+    // checkout from guest
 
     app.get(
       "/check-out/guest",
@@ -2772,6 +3019,8 @@ async function run() {
       },
     );
 
+    // checkout using id
+
     app.get(
       "/check-out/:id",
       verifyToken,
@@ -2795,6 +3044,8 @@ async function run() {
         }
       },
     );
+
+    // all unique guests
 
     app.get(
       "/unique-guests",
@@ -2836,6 +3087,7 @@ async function run() {
                   totalStays: { $sum: 1 },
                   lastCheckoutDate: { $first: "$checkedOutAt" },
                   lastRoomNumber: { $first: "$roomNumber" },
+                  lastRoomNumbers: { $first: "$roomNumbers" },
                   lastRoomVariant: { $first: "$roomVariantName" },
                   totalSpent: {
                     $sum: {
@@ -2858,6 +3110,8 @@ async function run() {
         }
       },
     );
+
+    // get refunded checkouts
 
     app.get(
       "/refunded-checkouts",
@@ -2916,7 +3170,7 @@ async function run() {
         const today = new Date().toISOString().split("T")[0];
 
         const activeCheckIn = await checkInCollection.findOne({
-          roomNumber: roomNo,
+          $or: [{ roomNumber: roomNo }, { roomNumbers: roomNo }],
           status: { $ne: "Checked Out" },
           checkInDate: { $lte: today },
           checkOutDate: { $gte: today },
@@ -2979,6 +3233,7 @@ async function run() {
       try {
         const {
           checkInId,
+          oldRoomNumber: requestedOldRoomNumber,
           newRoomNumber,
           newRoomVariantId,
           newRoomVariantName,
@@ -3009,12 +3264,35 @@ async function run() {
           return res.status(400).send({ message: "Guest already checked out" });
         }
 
-        const oldRoomNumber = String(checkIn.roomNumber);
+        const oldRoomNumber = String(
+          requestedOldRoomNumber || checkIn.roomNumber,
+        );
         const newRoomNo = String(newRoomNumber);
 
-        if (oldRoomNumber === newRoomNo) {
+        const roomList = checkIn.rooms?.length
+          ? checkIn.rooms.map((r) => ({ ...r }))
+          : [
+              {
+                roomNo: oldRoomNumber,
+                pricePerNight: Number(checkIn.pricePerNight) || 0,
+              },
+            ];
+
+        const roomIndex = roomList.findIndex(
+          (r) => String(r.roomNo) === oldRoomNumber,
+        );
+
+        if (roomIndex === -1) {
+          return res
+            .status(404)
+            .send({ message: "Current room not found in booking" });
+        }
+
+        const changedFrom = String(roomList[roomIndex].roomNo);
+
+        if (roomList.some((r) => String(r.roomNo) === newRoomNo)) {
           return res.status(400).send({
-            message: "New room cannot be the same as current room",
+            message: "New room is already part of this booking",
           });
         }
 
@@ -3035,7 +3313,7 @@ async function run() {
         const costSoFar = stayed * oldPrice;
 
         const roomChangeRecord = {
-          fromRoom: oldRoomNumber,
+          fromRoom: changedFrom,
           fromVariant: checkIn.roomVariantName || "",
           fromPricePerNight: oldPrice,
           daysStayed: stayed,
@@ -3043,21 +3321,36 @@ async function run() {
           transferredAt: new Date(),
         };
 
+        const newRate =
+          Number(newPricePerNight) || Number(newRoom.price) || 0;
+        const nextRooms = roomList.map((r, i) =>
+          i === roomIndex
+            ? { ...r, roomNo: newRoomNo, pricePerNight: newRate }
+            : r,
+        );
+        const nextRoomNumbers = nextRooms.map((r) => String(r.roomNo));
+        const combinedRate = nextRooms.reduce(
+          (sum, r) => sum + (Number(r.pricePerNight) || 0),
+          0,
+        );
+
         const updateData = {
           roomChangeHistory: [
             ...(checkIn.roomChangeHistory || []),
             roomChangeRecord,
           ],
-          roomNumber: newRoomNo,
+          roomNumber: nextRoomNumbers[0],
+          rooms: nextRooms,
+          roomNumbers: nextRoomNumbers,
           roomVariantId: newRoomVariantId || newRoom.variantId || newRoom._id,
           roomVariantName: newRoomVariantName || newRoom.variantName,
-          pricePerNight: Number(newPricePerNight) || Number(newRoom.price) || 0,
+          pricePerNight: combinedRate,
           numberOfNights:
             Number(remainingNights) >= 0
               ? Number(remainingNights)
               : checkIn.numberOfNights - stayed,
           totalAmount:
-            (Number(newPricePerNight) || Number(newRoom.price) || 0) *
+            combinedRate *
             (Number(remainingNights) >= 0
               ? Number(remainingNights)
               : Math.max(checkIn.numberOfNights - stayed, 0)),
@@ -3069,7 +3362,7 @@ async function run() {
         );
 
         await roomCollection.updateOne(
-          { roomNo: oldRoomNumber },
+          { roomNo: changedFrom },
           { $set: { roomStatus: "Available" } },
         );
 
@@ -3078,7 +3371,7 @@ async function run() {
           { $set: { roomStatus: "Occupied" } },
         );
 
-        await updateRoomStatus(oldRoomNumber);
+        await updateRoomStatus(changedFrom);
         await updateRoomStatus(newRoomNo);
 
         res.send({
