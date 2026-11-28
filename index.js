@@ -15,6 +15,20 @@ const nodemailer = require("nodemailer");
 
 dotenv.config();
 
+// All hotel dates use Bangladesh local time so client and server agree.
+const HOTEL_TIME_ZONE = "Asia/Dhaka";
+
+const getHotelToday = () => {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: HOTEL_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const value = (type) => parts.find((part) => part.type === type).value;
+  return `${value("year")}-${value("month")}-${value("day")}`;
+};
+
 const decoded = Buffer.from(process.env.FB_SERVICE_KEY, "base64").toString(
   "utf8",
 );
@@ -388,15 +402,100 @@ async function run() {
           EmploymentStatus: { $in: ["Active", "On Leave"] },
         });
 
-        const totalAvailableRooms = await roomCollection.countDocuments({
-          hotelEmail,
-          roomStatus: "Available",
-        });
+        // Room counts use the same date-aware rules as the room lists, so the
+        // dashboard never reports stale stored Occupied/Reserved flags.
+        const today = getHotelToday();
+        const [dashboardRooms, dashboardCheckIns, dashboardReservations] =
+          await Promise.all([
+            roomCollection.find({ hotelEmail }).toArray(),
+            checkInCollection.find({ hotelEmail }).toArray(),
+            reservationCollection.find({ hotelEmail }).toArray(),
+          ]);
 
-        const totalOccupiedRooms = await roomCollection.countDocuments({
-          hotelEmail,
-          roomStatus: "Occupied",
-        });
+        const asRoomNumbers = (value) =>
+          Array.isArray(value)
+            ? value.map((room) =>
+                typeof room === "object" ? room?.roomNo : room,
+              )
+            : [];
+
+        const roomNumbersOf = (record) => {
+          const rooms = [
+            asRoomNumbers(record?.rooms),
+            asRoomNumbers(record?.roomNumbers),
+            asRoomNumbers(record?.lastRoomNumbers),
+          ]
+            .map((list) =>
+              list.filter(
+                (roomNo) =>
+                  roomNo !== undefined && roomNo !== null && roomNo !== "",
+              ),
+            )
+            .find((list) => list.length > 0);
+
+          if (rooms?.length) return rooms;
+
+          const single =
+            record?.roomNumber ??
+            record?.lastRoomNumber ??
+            (record?.room?.roomNo !== undefined ? record.room.roomNo : undefined);
+
+          return single !== undefined && single !== null && single !== ""
+            ? [single]
+            : [];
+        };
+
+        const matchesRoom = (record, roomNo) =>
+          roomNumbersOf(record).map(String).includes(String(roomNo));
+
+        const getTodayStatus = (room) => {
+          if (
+            ["Maintenance", "In Progress"].includes(room?.roomStatus)
+          ) {
+            return "Maintenance";
+          }
+
+          const roomNo = String(room?.roomNo ?? "");
+
+          const occupied = dashboardCheckIns.some(
+            (checkIn) =>
+              checkIn.status !== "Checked Out" &&
+              matchesRoom(checkIn, roomNo) &&
+              Boolean(checkIn.checkInDate) &&
+              String(checkIn.checkInDate) <= today &&
+              String(checkIn.actualCheckoutDate || checkIn.checkOutDate || "") >
+                today,
+          );
+          if (occupied) return "Occupied";
+
+          const reserved = dashboardReservations.some(
+            (reservation) =>
+              String(
+                reservation.room?.roomNo ?? reservation.roomNo ?? "",
+              ) === roomNo &&
+              reservation.status === "Reserved" &&
+              Boolean(reservation.arrivingDate) &&
+              String(reservation.arrivingDate) <= today &&
+              String(reservation.departureDate ?? "") > today,
+          );
+          if (reserved) return "Reserved";
+
+          return "Available";
+        };
+
+        const todayStatuses = dashboardRooms.map(getTodayStatus);
+        const totalAvailableRooms = todayStatuses.filter(
+          (status) => status === "Available",
+        ).length;
+        const totalOccupiedRooms = todayStatuses.filter(
+          (status) => status === "Occupied",
+        ).length;
+        const totalReservedRooms = todayStatuses.filter(
+          (status) => status === "Reserved",
+        ).length;
+        const totalMaintenanceRooms = todayStatuses.filter(
+          (status) => status === "Maintenance",
+        ).length;
 
         const now = new Date();
         const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -428,6 +527,8 @@ async function run() {
           currentEmployees,
           totalAvailableRooms,
           totalOccupiedRooms,
+          totalReservedRooms,
+          totalMaintenanceRooms,
           currentMonthEarning,
         });
       },
@@ -1261,6 +1362,13 @@ async function run() {
         );
         const checkInDate = req.body.checkInDate;
         const checkOutDate = req.body.checkOutDate;
+
+        if (!checkInDate || checkInDate !== getHotelToday()) {
+          return res.status(400).send({
+            message: "Check-in is only allowed for today's date.",
+          });
+        }
+
         const numberOfNights = Number(req.body.numberOfNights) || 0;
         const discountType = req.body.discountType || "amount";
         const discountValue = Number(req.body.discountValue) || 0;
@@ -1324,10 +1432,7 @@ async function run() {
           if (
             await checkInCollection.findOne({
               hotelEmail,
-              $or: [
-                { roomNumber: room.roomNo },
-                { roomNumbers: room.roomNo },
-              ],
+              $or: [{ roomNumber: room.roomNo }, { roomNumbers: room.roomNo }],
               status: { $ne: "Checked Out" },
               checkInDate: { $lte: checkOutDate },
               checkOutDate: { $gte: checkInDate },
@@ -2075,7 +2180,7 @@ async function run() {
 
         const result = await reservationCollection.insertOne(reservationData);
 
-        const today = new Date().toISOString().split("T")[0];
+        const today = getHotelToday();
         const coversToday =
           req.body.arrivingDate <= today && req.body.departureDate >= today;
 
@@ -2090,7 +2195,10 @@ async function run() {
         }
 
         if (req.body.room?.roomNo) {
-          await updateRoomStatus(req.body.room.roomNo);
+          await updateRoomStatus(
+            req.body.room.roomNo,
+            reservationData.hotelEmail,
+          );
         }
 
         res.status(201).send(result);
@@ -2153,7 +2261,10 @@ async function run() {
         });
 
         if (reservation.room?.roomNo) {
-          await updateRoomStatus(reservation.room.roomNo);
+          await updateRoomStatus(
+            reservation.room.roomNo,
+            reservation.hotelEmail || req.hotelEmail,
+          );
         }
 
         res.send(result);
@@ -2836,6 +2947,7 @@ async function run() {
               .status(404)
               .send({ message: "Check-in record not found" });
           }
+          const hotelEmail = checkIn.hotelEmail || req.hotelEmail;
           if (checkIn.status === "Checked Out") {
             return res
               .status(400)
@@ -2875,7 +2987,7 @@ async function run() {
             checkInTime: checkIn.checkInTime,
             checkOutDate: checkIn.checkOutDate,
             actualCheckoutDate:
-              actualCheckoutDate || new Date().toISOString().split("T")[0],
+              actualCheckoutDate || getHotelToday(),
             actualNights: Number(actualNights) || checkIn.numberOfNights,
             numberOfGuests: checkIn.numberOfGuests,
             numberOfNights: checkIn.numberOfNights,
@@ -2949,7 +3061,7 @@ async function run() {
 
           await checkInCollection.deleteOne({ _id: new ObjectId(id) });
           for (const roomNo of checkIn.roomNumbers || [checkIn.roomNumber]) {
-            await updateRoomStatus(roomNo);
+            await updateRoomStatus(roomNo, hotelEmail);
           }
 
           res.send({
@@ -3156,51 +3268,58 @@ async function run() {
     // =========================================================
     // SMART ROOM STATUS UPDATER
     // =========================================================
-    const updateRoomStatus = async (roomNo) => {
+    const updateRoomStatus = async (roomNo, hotelEmail) => {
       try {
         roomNo = String(roomNo);
+        if (!hotelEmail) return;
 
-        const room = await roomCollection.findOne({ roomNo });
+        const room = await roomCollection.findOne({ roomNo, hotelEmail });
         if (!room) return;
 
         if (["Maintenance", "In Progress"].includes(room.roomStatus)) {
           return room.roomStatus;
         }
 
-        const today = new Date().toISOString().split("T")[0];
+        const today = getHotelToday();
 
         const activeCheckIn = await checkInCollection.findOne({
-          $or: [{ roomNumber: roomNo }, { roomNumbers: roomNo }],
+          hotelEmail,
           status: { $ne: "Checked Out" },
           checkInDate: { $lte: today },
-          checkOutDate: { $gte: today },
+          checkOutDate: { $gt: today },
+          $or: [{ roomNumber: roomNo }, { roomNumbers: roomNo }],
         });
 
         if (activeCheckIn) {
           await roomCollection.updateOne(
-            { roomNo },
+            { roomNo, hotelEmail },
             { $set: { roomStatus: "Occupied" } },
           );
           return "Occupied";
         }
 
         const activeReservation = await reservationCollection.findOne({
+          hotelEmail,
           status: "Reserved",
-          "room.roomNo": roomNo,
           arrivingDate: { $lte: today },
-          departureDate: { $gte: today },
+          departureDate: { $gt: today },
+          $or: [
+            { "room.roomNo": roomNo },
+            { "rooms.roomNo": roomNo },
+            { roomNo },
+          ],
         });
 
         if (activeReservation) {
           await roomCollection.updateOne(
-            { roomNo },
+            { roomNo, hotelEmail },
             { $set: { roomStatus: "Reserved" } },
           );
           return "Reserved";
         }
 
         await roomCollection.updateOne(
-          { roomNo },
+          { roomNo, hotelEmail },
           { $set: { roomStatus: "Available" } },
         );
         return "Available";
@@ -3213,11 +3332,11 @@ async function run() {
       try {
         console.log("🔄 Updating all room statuses...");
         const rooms = await roomCollection
-          .find({}, { projection: { roomNo: 1 } })
+          .find({}, { projection: { roomNo: 1, hotelEmail: 1 } })
           .toArray();
 
         for (const room of rooms) {
-          await updateRoomStatus(room.roomNo);
+          await updateRoomStatus(room.roomNo, room.hotelEmail);
         }
 
         console.log(`✅ Updated ${rooms.length} rooms successfully`);
@@ -3259,6 +3378,7 @@ async function run() {
         if (!checkIn) {
           return res.status(404).send({ message: "Check-in record not found" });
         }
+        const hotelEmail = checkIn.hotelEmail || req.hotelEmail;
 
         if (checkIn.status === "Checked Out") {
           return res.status(400).send({ message: "Guest already checked out" });
@@ -3321,8 +3441,7 @@ async function run() {
           transferredAt: new Date(),
         };
 
-        const newRate =
-          Number(newPricePerNight) || Number(newRoom.price) || 0;
+        const newRate = Number(newPricePerNight) || Number(newRoom.price) || 0;
         const nextRooms = roomList.map((r, i) =>
           i === roomIndex
             ? { ...r, roomNo: newRoomNo, pricePerNight: newRate }
@@ -3362,17 +3481,17 @@ async function run() {
         );
 
         await roomCollection.updateOne(
-          { roomNo: changedFrom },
+          { roomNo: changedFrom, hotelEmail },
           { $set: { roomStatus: "Available" } },
         );
 
         await roomCollection.updateOne(
-          { roomNo: newRoomNo },
+          { roomNo: newRoomNo, hotelEmail },
           { $set: { roomStatus: "Occupied" } },
         );
 
-        await updateRoomStatus(changedFrom);
-        await updateRoomStatus(newRoomNo);
+        await updateRoomStatus(changedFrom, hotelEmail);
+        await updateRoomStatus(newRoomNo, hotelEmail);
 
         res.send({
           success: true,
